@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   recordPollFailure: vi.fn(),
   checkStale: vi.fn(),
   sendSlack: vi.fn(),
+  sendLineText: vi.fn(),
 }));
 vi.mock("@/lib/mail/poll", () => ({ pollMailbox: m.pollMailbox }));
 vi.mock("@/lib/mail/pollState", async () => {
@@ -15,6 +16,7 @@ vi.mock("@/lib/mail/pollState", async () => {
 });
 vi.mock("@/lib/supabase/adminClient", () => ({ supabaseAdmin: {} }));
 vi.mock("@/lib/notify/slack", () => ({ sendSlack: m.sendSlack }));
+vi.mock("@/lib/line/sendLineNotification", () => ({ sendLineText: m.sendLineText }));
 
 import { GET } from "./route";
 import { GET as watchdog } from "../watchdog/route";
@@ -67,6 +69,17 @@ describe("通常の取込", () => {
     await call("", CRON);
     expect(m.sendSlack).toHaveBeenCalledTimes(1);
     expect(m.sendSlack.mock.calls[0][0]).toContain("2件");
+    expect(m.sendLineText).not.toHaveBeenCalled();
+  });
+  it("新しい申込があれば Slack と LINE の両方に通知する", async () => {
+    m.pollMailbox.mockResolvedValue(summary({ newApplications: ["資料請求 テスト太郎"] }));
+    const res = await call("", CRON);
+    expect(await res.json()).not.toHaveProperty("newApplications");
+    expect(m.sendSlack).toHaveBeenCalledTimes(1);
+    expect(m.sendLineText).toHaveBeenCalledTimes(1);
+    expect(m.sendLineText.mock.calls[0][0]).toContain("1件");
+    expect(m.sendLineText.mock.calls[0][0]).toContain("テスト太郎");
+    expect(m.sendLineText.mock.calls[0][0]).not.toContain("/staff/intake");
   });
   it("失敗したら502を返し、失敗を記録する。応答に内部の詳細を含めない", async () => {
     m.pollMailbox.mockRejectedValue(new Error("POP3 error: -ERR secret-detail mail.example.invalid"));

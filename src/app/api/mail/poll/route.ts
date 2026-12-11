@@ -3,6 +3,7 @@ import { mailSecretOk } from "@/lib/mail/auth";
 import { pollMailbox, type PollSummary } from "@/lib/mail/poll";
 import { classifyFailure, recordPollFailure, recordPollSuccess } from "@/lib/mail/pollState";
 import { sendSlack } from "@/lib/notify/slack";
+import { sendLineText } from "@/lib/line/sendLineNotification";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -50,7 +51,9 @@ async function handle(request: Request) {
     }
     const { newApplications, ...rest } = result;
     if (newApplications?.length) {
-      await sendSlack(`📩 新しい申込が${newApplications.length}件ありました。\n${newApplications.map((l) => `・${l}`).join("\n")}\n（募集管理画面 /staff/intake で確認できます）`);
+      const body = `📩 新しい申込が${newApplications.length}件ありました。\n${newApplications.map((l) => `・${l}`).join("\n")}`;
+      // Slack と LINE（募集全体共有）の両方へ。どちらも失敗しても例外は出さないので、片方の失敗がもう片方を止めない
+      await Promise.all([sendSlack(`${body}\n（募集管理画面 /staff/intake で確認できます）`), sendLineText(body)]);
     }
     return NextResponse.json({ ok: true, ...rest });
   } catch (e) {
