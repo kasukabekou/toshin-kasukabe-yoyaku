@@ -36,6 +36,12 @@ export async function sendLineNotification(input: LineNotificationInput): Promis
   }
   lines.push("詳細はこちら：https://toshin-kasukabe-yoyaku.vercel.app/staff");
 
+  await sendLineText(lines.join("\n"));
+}
+
+// 任意の本文を LINE（LINE_TARGET_ID）へ送る。未設定・失敗なら false（例外は出さない）。
+export async function sendLineText(text: string): Promise<boolean> {
+  if (!isLineNotificationConfigured()) return false;
   try {
     const res = await fetch("https://api.line.me/v2/bot/message/push", {
       method: "POST",
@@ -45,15 +51,18 @@ export async function sendLineNotification(input: LineNotificationInput): Promis
       },
       body: JSON.stringify({
         to: process.env.LINE_TARGET_ID,
-        messages: [{ type: "text", text: lines.join("\n") }],
+        messages: [{ type: "text", text }],
       }),
     });
     if (!res.ok) {
       // eslint-disable-next-line no-console
       console.error("LINE notification rejected", res.status, await res.text());
+      return false;
     }
+    return true;
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error("LINE notification failed", err);
+    return false;
   }
 }
