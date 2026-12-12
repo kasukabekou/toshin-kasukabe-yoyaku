@@ -4,6 +4,7 @@
 //   「デプロイ → 新しいデプロイ → ウェブアプリ（実行ユーザー: 自分 / アクセス: 全員）」で公開する。
 // 確認: エディタで checkSetup（見出しの対応と数式列）→ runSelfTest（複製タブで動作確認）を実行する。
 // 方針: 列は見出しで探す。書くのは HEADERS の列だけ。数式セル・ARRAYFORMULA の列には書かない。
+//   照合は「予約システムの生徒ID（行に見えない形＝開発者メタデータで紐づけ）」を優先し、なければ氏名・高校・学年。
 //   電話番号・メールアドレス・相談内容は受け取らない（ログにも出さない）。
 
 const SHEET_NAME = '一般生フォロー｜試作';
@@ -21,6 +22,7 @@ const REQUIRED = ['name', 'test', 'interview'];
 // 申込種別 → 「属性」。無い種別は空欄のまま（季節が変わったらここを書き換える）
 const ATTR = { '特別招待講習': '冬季招待', '資料請求': '資料請求', '1日体験': '1日体験' };
 const STATE_PREFIX = 's:'; // スクリプト プロパティ: 生徒キー → 自動で書いた値 {test, interview}
+const META_KEY = 'tk_student_id'; // 行に付ける開発者メタデータ（セルの値は変えない）
 
 function doPost(e) {
   let req;
@@ -53,7 +55,7 @@ function propsStore_(prefix) {
 }
 
 function handle_(sh, req, store) {
-  const table = readTable_(sh);
+  const table = readTable_(sh, readIdRows_(sh));
   if (table.error) return { status: 'error', writes: [], review: [table.error], info: [] };
   let plan;
   if (req.action === 'append') plan = planAppend_(table, req.students || []);
@@ -61,6 +63,7 @@ function handle_(sh, req, store) {
   else return { status: 'error', writes: [], review: ['unknown_action'], info: [] };
   if (!req.dryRun) {
     plan.writes.forEach((w) => sh.getRange(w.row, w.col).setValue(w.value));
+    (plan.links || []).forEach((l) => sh.getRange(l.row + ':' + l.row).addDeveloperMetadata(META_KEY, l.id, SpreadsheetApp.DeveloperMetadataVisibility.DOCUMENT));
     if (plan.newState) store.set(req.key, plan.newState);
   }
   return {
@@ -72,25 +75,37 @@ function handle_(sh, req, store) {
   };
 }
 
-function readTable_(sh) {
+function readTable_(sh, idRows) {
   const lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
   if (lastRow < 1 || lastCol < 1) return { error: '試作タブが空です' };
   const range = sh.getRange(1, 1, lastRow, lastCol);
-  return buildTable_(range.getDisplayValues(), range.getFormulas());
+  return buildTable_(range.getDisplayValues(), range.getFormulas(), idRows);
+}
+
+// 生徒ID → 行番号の一覧（行の並べ替え・挿入でも行についていく）
+function readIdRows_(sh) {
+  const map = {};
+  sh.createDeveloperMetadataFinder().withKey(META_KEY).find().forEach((m) => {
+    const loc = m.getLocation();
+    if (loc.getLocationType() !== SpreadsheetApp.DeveloperMetadataLocationType.ROW) return;
+    (map[m.getValue()] = map[m.getValue()] || []).push(loc.getRow().getRow());
+  });
+  return map;
 }
 
 // ---- ここから下はシートに触れない処理（テストで直接検証する） ----
 
 function norm_(s) { return String(s == null ? '' : s).normalize('NFKC').replace(/\s+/g, '').toLowerCase(); }
+// 「県立春日部高等学校」「春日部高校」「春日部高」「春日部」を同じ扱いにする（春日部東とは区別）
 function normSchool_(s) {
-  return norm_(s).replace(/(県立|市立|都立|府立|私立|国立)/g, '').replace(/高等学校$/, '高校').replace(/中学校$/, '中学');
+  return norm_(s).replace(/^(埼玉)?(県立|市立|都立|府立|私立|国立)/, '').replace(/(高等学校|高校|高)$/, '').replace(/(中学校|中学)$/, '中');
 }
 function gradeDigits_(s) { const m = norm_(s).match(/\d+/); return m ? m[0] : norm_(s); }
-function schoolOk_(a, b) { const x = normSchool_(a), y = normSchool_(b); return !x || !y || x.indexOf(y) >= 0 || y.indexOf(x) >= 0; }
+function schoolOk_(a, b) { const x = normSchool_(a), y = normSchool_(b); return !x || !y || x === y; }
 function gradeOk_(a, b) { return !norm_(a) || !norm_(b) || gradeDigits_(a) === gradeDigits_(b); }
 
 // 見出し行（1〜10行目で「学力診断テスト実施日」がある行）と列を特定し、データ行を読む
-function buildTable_(values, formulas) {
+function buildTable_(values, formulas, idRows) {
   let h = -1;
   for (let r = 0; r < Math.min(10, values.length) && h < 0; r++) {
     if (values[r].some((c) => norm_(c).indexOf(norm_(HEADERS.test[0])) === 0)) h = r;
@@ -125,27 +140,43 @@ function buildTable_(values, formulas) {
     if (row.filled.name) lastDataRow = r + 1;
     rows.push(row);
   }
-  return { headerRow: h + 1, cols: cols, headerText: headerText, arrayCols: arrayCols, rows: rows, lastDataRow: lastDataRow };
+  return { headerRow: h + 1, cols: cols, headerText: headerText, arrayCols: arrayCols, rows: rows, lastDataRow: lastDataRow, idRows: idRows || {} };
 }
 
 function who_(s) { return s.name + '（' + (s.school || '学校不明') + (s.grade || '') + '）'; }
 function oneLine_(s) { return String(s).replace(/\n/g, '、'); }
 
+// 生徒IDで紐づいた行（氏名が一致するもの）を優先。無ければ氏名・高校・学年で探す
 function findRows_(table, s) {
   const n = norm_(s.name);
-  if (!n) return { matches: [], sameName: [] };
+  if (!n) return { matches: [], sameName: [], byId: false };
   const sameName = table.rows.filter((r) => norm_(r.name) === n);
-  return { matches: sameName.filter((r) => schoolOk_(r.school, s.school) && gradeOk_(r.grade, s.grade)), sameName: sameName };
+  const idRows = (s.studentId && table.idRows[s.studentId]) || [];
+  const byId = sameName.filter((r) => idRows.indexOf(r.row) >= 0);
+  if (byId.length === 1) return { matches: byId, sameName: sameName, byId: true };
+  return { matches: sameName.filter((r) => schoolOk_(r.school, s.school) && gradeOk_(r.grade, s.grade)), sameName: sameName, byId: false };
+}
+
+// 氏名・高校・学年で1行に特定できたら、その行に生徒IDを紐づける（次回からIDで照合）
+function link_(links, table, f, studentId) {
+  if (!studentId || f.byId || f.matches.length !== 1) return;
+  const row = f.matches[0].row;
+  links.push({ row: row, id: studentId });
+  (table.idRows[studentId] = table.idRows[studentId] || []).push(row);
 }
 
 // 申込の生徒を行として追加（同じ人がいれば何もしない）
 function planAppend_(table, students) {
-  const writes = [], review = [], info = [];
+  const writes = [], review = [], info = [], links = [];
   let added = 0;
   students.forEach((s) => {
     if (!norm_(s.name)) { review.push('氏名が空の申込があり、シートに追加できませんでした'); return; }
     const f = findRows_(table, s);
-    if (f.matches.length > 0) return;
+    if (f.matches.length === 1) { link_(links, table, f, s.studentId); return; } // 既にいる（手入力の行も含む）
+    if (f.sameName.length) {
+      review.push(who_(s) + '：同じ氏名の行（' + f.sameName.map((r) => r.row + '行目').join('、') + '）があり同じ人か特定できないため、行を追加していません');
+      return;
+    }
     const row = table.lastDataRow + 1;
     const exist = table.rows.find((r) => r.row === row) || { fx: {}, filled: {} };
     if (exist.fx.name) { review.push(who_(s) + '：追加先（' + row + '行目）の氏名欄が数式のため追加していません'); return; }
@@ -155,12 +186,12 @@ function planAppend_(table, students) {
       if (exist.fx[k] || exist.filled[k]) { info.push(who_(s) + '：' + row + '行目「' + table.headerText[k] + '」は数式または入力済みのため書いていません'); return; }
       writes.push({ row: row, col: table.cols[k], header: table.headerText[k], value: cells[k] });
     });
-    if (f.sameName.length) info.push(who_(s) + '：同じ氏名の行（' + f.sameName.map((r) => r.row + '行目').join('、') + '）がありますが、学校・学年が違うため別の人として追加しました');
     table.rows.push({ row: row, name: s.name, school: s.school, grade: s.grade, test: '', interview: '', fx: {}, filled: { name: true } });
     table.lastDataRow = row;
+    link_(links, table, { matches: [{ row: row }], byId: false }, s.studentId);
     added++;
   });
-  return { status: added ? 'added' : 'unchanged', writes: writes, review: review, info: info };
+  return { status: added ? 'added' : 'unchanged', writes: writes, review: review, info: info, links: links };
 }
 
 // 有効な予約の日時をその人の行に書く（手入力があっても上書き）。
@@ -178,6 +209,8 @@ function planSchedule_(table, req, prev) {
     return { status: f.matches.length === 0 ? 'not_found' : 'ambiguous', writes: writes, review: review, info: info };
   }
   const r = f.matches[0];
+  const links = [];
+  link_(links, table, f, req.studentId);
   const same = (a, b) => norm_(a) === norm_(b);
   const state = { test: (prev && prev.test) || '', interview: (prev && prev.interview) || '' };
   ['test', 'interview'].forEach((k) => {
@@ -198,7 +231,7 @@ function planSchedule_(table, req, prev) {
       }
     }
   });
-  return { status: writes.length ? 'written' : 'unchanged', writes: writes, review: review, info: info, newState: state };
+  return { status: writes.length ? 'written' : 'unchanged', writes: writes, review: review, info: info, newState: state, links: links };
 }
 
 // ---- 確認用（エディタから実行） ----
@@ -219,7 +252,7 @@ function checkSetup() {
 
 function colName_(c) { let s = ''; while (c > 0) { s = String.fromCharCode(65 + ((c - 1) % 26)) + s; c = Math.floor((c - 1) / 26); } return s; }
 
-// 試作タブの複製（_連携テスト）で、確定・希望のみ・重複・変更・取消・本人不明を試す。
+// 試作タブの複製（_連携テスト）で「登録→1行／予約確定→同じ行に日程／再送→1行のまま」と、希望のみ・同姓同名・本人不明を試す。
 // 元のタブ（値と数式）と他のタブ（値）が変わらないことを確かめ、最後に複製を削除する。
 function runSelfTest() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -234,19 +267,24 @@ function runSelfTest() {
   const store = { get: (k) => mem[k] || null, set: (k, v) => { mem[k] = v; } };
   const log = [];
   const run = (label, req) => log.push(label + ' → ' + JSON.stringify(handle_(tmp, req, store)));
-  const a = { name: '連携テスト　太郎', school: 'テスト高校', grade: '高1', rawTypeLabel: '特別招待講習', appliedAt: '2026/12/12' };
-  const b = { name: '連携テスト 花子', school: 'テスト高校', grade: '高2', rawTypeLabel: '資料請求', appliedAt: '2026/12/12' };
-  const sch = (o) => Object.assign({ action: 'schedule', key: 'test-a', name: a.name, school: a.school, grade: a.grade, test: '', interview: '' }, o);
+  // 「連携テスト太郎」の行が何行あり、日程欄に何が入っているか（行は増えていないことの確認）
+  const show = (label) => {
+    const t = readTable_(tmp, readIdRows_(tmp));
+    const rs = t.rows.filter((r) => norm_(r.name) === norm_('連携テスト太郎'));
+    log.push('   ' + label + '：太郎の行 ' + rs.length + ' 行' + rs.map((r) => '（' + r.row + '行目 テスト=' + (oneLine_(r.test) || '空欄') + ' / 三者=' + (r.interview || '空欄') + '）').join(''));
+  };
+  const a = { studentId: 'test-mail-1', name: '連携テスト　太郎', school: 'テスト高校', grade: '高1', rawTypeLabel: '特別招待講習', appliedAt: '2026/12/12' };
+  // 予約はフォーム経由で生徒IDが申込と違う想定（氏名・高校・学年の表記ゆれも入れる）
+  const sch = (o) => Object.assign({ action: 'schedule', key: 'test-a', studentId: 'test-form-1', name: '連携テスト太郎', school: '県立テスト高等学校', grade: '1', test: '', interview: '' }, o);
   try {
-    run('1 申込（2人）', { action: 'append', students: [a, b] });
-    run('2 同じ申込の再通知', { action: 'append', students: [a] });
-    run('3 希望のみ（確定予約なし）', sch({}));
-    run('4 確定（表記ゆれ：空白・高等学校・学年数字）', sch({ name: '連携テスト太郎', school: 'テスト高等学校', grade: '1', test: '12/20(日) 13:00', interview: '12/27(日) 15:00' }));
-    run('5 同じ予約の再通知', sch({ test: '12/20(日) 13:00', interview: '12/27(日) 15:00' }));
-    run('6 変更（三者）', sch({ test: '12/20(日) 13:00', interview: '12/28(月) 16:00' }));
-    run('7 取消（三者）', sch({ test: '12/20(日) 13:00' }));
-    run('8 本人不明', sch({ key: 'test-x', name: '存在しない　生徒', test: '12/20(日) 13:00' }));
-    run('9 試行（dryRun）', sch({ key: 'test-b', name: b.name, school: b.school, grade: b.grade, test: '12/21(月) 17:00', dryRun: true }));
+    run('1 申込登録', { action: 'append', students: [a] }); show('登録直後');
+    run('2 同じ申込の再通知', { action: 'append', students: [a] }); show('再通知後');
+    run('3 希望のみ（確定予約なし）', sch({})); show('希望のみ');
+    run('4 予約確定', sch({ test: '12/20(日) 13:00\n12/21(月) 17:00', interview: '12/27(日) 15:00' })); show('予約確定後');
+    run('5 予約の再送', sch({ test: '12/20(日) 13:00\n12/21(月) 17:00', interview: '12/27(日) 15:00' })); show('再送後');
+    run('6 申込の再送（IDで照合）', { action: 'append', students: [a] }); show('申込再送後');
+    run('7 同姓同名（高校違い）の申込', { action: 'append', students: [{ studentId: 'test-mail-2', name: '連携テスト太郎', school: '別テスト高校', grade: '高1', rawTypeLabel: '特別招待講習', appliedAt: '2026/12/12' }] }); show('同姓同名の後');
+    run('8 管理表にいない人の予約', sch({ key: 'test-x', studentId: 'test-x', name: '存在しない　生徒', test: '12/20(日) 13:00' }));
   } finally {
     ss.deleteSheet(tmp);
   }

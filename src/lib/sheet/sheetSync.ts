@@ -10,6 +10,8 @@ import { supabaseAdmin } from "@/lib/supabase/adminClient";
 // 失敗しても本処理（取込・予約・既存の通知）は止めない。電話番号・メール・相談内容は送らない。
 
 export interface SheetStudent {
+  studentId: string; // 予約と共通の生徒ID（シートの行に見えない形で紐づけ、次回以降の照合で優先する）
+  rawType: string; // special_invite（冬期特別招待講習）だけをシートに追加する
   name: string;
   grade: string;
   school: string;
@@ -82,13 +84,15 @@ export function sheetDateTime(iso: string): string {
   return formatJstDateTime(iso).replace("（", "(").replace("）", ") ");
 }
 
-// 申込があった生徒を行として追加する（同じ人の行が既にあれば追加しない）。
-export async function appendStudentsToSheet(students: SheetStudent[]): Promise<void> {
+// 冬期特別招待講習の申込があった生徒を行として追加する（同じ人の行が既にあれば追加しない。予約前なので日程は空欄）。
+export const SHEET_RAW_TYPES = ["special_invite"];
+export async function appendStudentsToSheet(all: SheetStudent[]): Promise<void> {
+  const students = all.filter((s) => SHEET_RAW_TYPES.includes(s.rawType));
   if (!isSheetSyncConfigured() || students.length === 0) return;
   try {
     const r = await postToSheet({
       action: "append",
-      students: students.map((s) => ({ ...s, appliedAt: s.appliedAt ? sheetDate(s.appliedAt) : "" })),
+      students: students.map(({ rawType: _r, ...s }) => ({ ...s, appliedAt: s.appliedAt ? sheetDate(s.appliedAt) : "" })),
     });
     await report(`新しい申込（${students.length}件）`, r);
   } catch {
@@ -122,6 +126,7 @@ export async function syncScheduleToSheet(key: { studentId: string | null; appli
     const r = await postToSheet({
       action: "schedule",
       key: key.studentId ? `st:${key.studentId}` : `ap:${key.applicationId}`,
+      studentId: key.studentId ?? "",
       name: s.name,
       school: s.school ?? "",
       grade: s.grade ?? "",

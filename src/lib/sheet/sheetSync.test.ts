@@ -53,7 +53,11 @@ describe("書式", () => {
 });
 
 describe("申込の生徒を追加", () => {
-  const s = { name: "テスト 太郎", grade: "高1", school: "例高校", rawTypeLabel: "特別招待講習", appliedAt: "2026-12-12T01:00:00Z" };
+  const s = { studentId: "stu_mail_1", rawType: "special_invite", name: "テスト 太郎", grade: "高1", school: "例高校", rawTypeLabel: "特別招待講習", appliedAt: "2026-12-12T01:00:00Z" };
+  it("冬期特別招待講習以外の申込は送らない", async () => {
+    await appendStudentsToSheet([{ ...s, rawType: "document_request", rawTypeLabel: "資料請求" }]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
   it("未設定なら何もしない", async () => {
     delete process.env.SHEET_WEBHOOK_URL;
     await appendStudentsToSheet([s]);
@@ -62,7 +66,7 @@ describe("申込の生徒を追加", () => {
   it("合言葉と生徒を送る。問題なければ通知しない", async () => {
     reply({ status: "added", writes: [], review: [], info: [] });
     await appendStudentsToSheet([s]);
-    expect(sent()).toMatchObject({ secret: "sheet-secret", dryRun: false, action: "append", students: [{ name: "テスト 太郎", appliedAt: "2026/12/12" }] });
+    expect(sent()).toMatchObject({ secret: "sheet-secret", dryRun: false, action: "append", students: [{ studentId: "stu_mail_1", name: "テスト 太郎", appliedAt: "2026/12/12" }] });
     expect(m.sendSlack).not.toHaveBeenCalled();
   });
   it("失敗したら Slack に知らせる（例外は出さない）", async () => {
@@ -77,7 +81,7 @@ describe("予約日時の反映", () => {
     reply({ status: "written", writes: [], review: [], info: [] });
     await syncScheduleToSheet({ studentId: "stu_1", applicationId: "app_1" });
     const body = sent();
-    expect(body).toMatchObject({ action: "schedule", key: "st:stu_1", name: "テスト 太郎", school: "例高校", grade: "高1", test: "12/12(土) 17:00\n12/13(日) 17:00", interview: "12/19(土) 17:00" });
+    expect(body).toMatchObject({ action: "schedule", key: "st:stu_1", studentId: "stu_1", name: "テスト 太郎", school: "例高校", grade: "高1", test: "12/12(土) 17:00\n12/13(日) 17:00", interview: "12/19(土) 17:00" });
     expect(JSON.stringify(body)).not.toMatch(/090|a@b/);
     expect(m.sendSlack).not.toHaveBeenCalled();
   });

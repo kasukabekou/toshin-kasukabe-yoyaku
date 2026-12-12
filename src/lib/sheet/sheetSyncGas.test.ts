@@ -6,18 +6,22 @@ import path from "node:path";
 const src = readFileSync(path.resolve(__dirname, "../../../scripts/sheet-sync.gs"), "utf-8");
 // eslint-disable-next-line @typescript-eslint/no-implied-eval
 const gas = new Function(`${src}\nreturn { buildTable_, planAppend_, planSchedule_ };`)() as {
-  buildTable_: (v: string[][], f: string[][]) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  buildTable_: (v: string[][], f: string[][], ids?: Record<string, number[]>) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
   planAppend_: (t: unknown, s: unknown[]) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
   planSchedule_: (t: unknown, req: object, prev: unknown) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
 };
 
 // 列の並びはわざと決め打ちと違う順にする（見出しで探せることの確認）
 const HEAD = ["一般生管理", "区分", "生徒氏名", "学年", "学校", "属性", "申込日", "感度", "主担当", "学力診断テスト\n実施日", "三者面談実施日", "メモ・備考"];
-function table(rows: string[][], fx: Record<string, string> = {}) {
+function grid(rows: string[][], fx: Record<string, string> = {}) {
   const values = [["★集計", "=COUNTA(C3:C)"], HEAD, ...rows].map((r) => HEAD.map((_, i) => r[i] ?? ""));
   const formulas = values.map((r, ri) => r.map((_, ci) => fx[`${ri + 1},${ci + 1}`] ?? ""));
   formulas[0][1] = "=COUNTA(C3:C)";
-  return gas.buildTable_(values, formulas);
+  return { values, formulas };
+}
+function table(rows: string[][], fx: Record<string, string> = {}, ids: Record<string, number[]> = {}) {
+  const g = grid(rows, fx);
+  return gas.buildTable_(g.values, g.formulas, ids);
 }
 const taro = ["", "", "春日部 太郎", "高1", "県立春日部高等学校", "冬季招待", "2026/12/1", "A", "佐藤", "", "", "既存メモ"];
 const req = (o: object = {}) => ({ name: "春日部　太郎", school: "春日部高校", grade: "1", test: "", interview: "", ...o });
@@ -50,10 +54,15 @@ describe("申込（行の追加）", () => {
     const p = gas.planAppend_(table([taro]), [s, s]);
     expect(new Set(p.writes.map((w: { row: number }) => w.row))).toEqual(new Set([4]));
   });
-  it("同名でも学校が違えば別の人として追加し、お知らせする", () => {
-    const p = gas.planAppend_(table([taro]), [{ name: "春日部 太郎", school: "越谷高校", grade: "高1", rawTypeLabel: "", appliedAt: "" }]);
-    expect(p.writes[0].row).toBe(4);
-    expect(p.info[0]).toContain("3行目");
+  it("同姓同名（高校違い）は特定できないので追加せず要確認", () => {
+    const p = gas.planAppend_(table([taro]), [{ name: "春日部 太郎", school: "春日部東高校", grade: "高1", rawTypeLabel: "", appliedAt: "" }]);
+    expect(p.writes).toEqual([]);
+    expect(p.review[0]).toContain("3行目");
+  });
+  it("手入力の既存行（学校の書き方違い）とも重複させず、生徒IDを紐づける", () => {
+    const p = gas.planAppend_(table([taro]), [{ studentId: "stu_m1", name: "春日部太郎", school: "春日部高", grade: "高1", rawTypeLabel: "特別招待講習", appliedAt: "" }]);
+    expect(p.writes).toEqual([]);
+    expect(p.links).toEqual([{ row: 3, id: "stu_m1" }]);
   });
   it("追加先のセルに数式があれば書かない", () => {
     const p = gas.planAppend_(table([taro, ["", "", "", "", "", "", "=TODAY()"]], { "4,7": "=TODAY()" }), [{ name: "越谷 花子", school: "", grade: "", rawTypeLabel: "", appliedAt: "2026/12/12" }]);
@@ -108,5 +117,60 @@ describe("予約（実施日の反映）", () => {
   it("ARRAYFORMULA の列には書かない", () => {
     const p = gas.planSchedule_(table([taro], { "2,11": "=ARRAYFORMULA(X)" }), req({ interview: "12/27(日) 15:00" }), null);
     expect(p.writes).toEqual([]);
+  });
+});
+
+describe("通しの流れ（書き込みを模擬した表で）", () => {
+  // planの writes / links を表に反映して、次の処理に渡す（Apps Script の handle_ と同じ順）
+  function flow() {
+    const g = grid([taro]);
+    const ids: Record<string, number[]> = {};
+    const state: Record<string, unknown> = {};
+    const apply = (p: { writes: { row: number; col: number; value: string }[]; links?: { row: number; id: string }[]; newState?: unknown }, key?: string) => {
+      for (const w of p.writes) {
+        while (g.values.length < w.row) { g.values.push(HEAD.map(() => "")); g.formulas.push(HEAD.map(() => "")); }
+        g.values[w.row - 1][w.col - 1] = w.value;
+      }
+      for (const l of p.links ?? []) (ids[l.id] ??= []).push(l.row);
+      if (key && p.newState) state[key] = p.newState;
+      return p;
+    };
+    const t = () => gas.buildTable_(g.values, g.formulas, ids);
+    const rowsOf = (name: string) => g.values.filter((r) => r[2].replace(/\s/g, "") === name);
+    return {
+      append: (s: object) => apply(gas.planAppend_(t(), [s])),
+      schedule: (r: { key: string } & Record<string, unknown>) => apply(gas.planSchedule_(t(), r, state[r.key] ?? null), r.key),
+      rowsOf,
+    };
+  }
+  const app = { studentId: "stu_mail_1", name: "越谷　花子", school: "越谷高校", grade: "高2", rawTypeLabel: "特別招待講習", appliedAt: "2026/12/12" };
+  const booking = { key: "st:stu_app_9", studentId: "stu_app_9", name: "越谷花子", school: "県立越谷高等学校", grade: "2", test: "12/20(日) 13:00", interview: "12/27(日) 15:00" };
+
+  it("登録直後に1行できる → 予約確定で同じ行に日程が入る → 再送でも1行のまま", () => {
+    const f = flow();
+    f.append(app);
+    expect(f.rowsOf("越谷花子")).toHaveLength(1);
+    const row = f.rowsOf("越谷花子")[0];
+    expect([row[9], row[10]]).toEqual(["", ""]); // 予約前は日程が空欄
+    expect([row[3], row[4], row[5], row[6]]).toEqual(["高2", "越谷高校", "冬季招待", "2026/12/12"]);
+
+    const s1 = f.schedule(booking);
+    expect(s1.writes.every((w: { row: number }) => w.row === 4)).toBe(true);
+    expect([row[9], row[10]]).toEqual(["12/20(日) 13:00", "12/27(日) 15:00"]);
+
+    expect(f.schedule(booking).writes).toEqual([]); // 予約の再送
+    expect(f.append(app).writes).toEqual([]); // 申込の再送
+    expect(f.rowsOf("越谷花子")).toHaveLength(1);
+    expect(f.rowsOf("春日部太郎")).toHaveLength(1); // 既存行はそのまま
+  });
+
+  it("2回目以降は生徒IDで照合する（シート側の学校名が手で書き換えられても同じ行）", () => {
+    const f = flow();
+    f.append(app);
+    f.schedule(booking);
+    f.rowsOf("越谷花子")[0][4] = "越谷（手入力で変更）";
+    const p = f.schedule({ ...booking, interview: "12/28(月) 16:00" });
+    expect(p.writes).toEqual([{ row: 4, col: 11, header: "三者面談実施日", value: "12/28(月) 16:00" }]);
+    expect(f.rowsOf("越谷花子")).toHaveLength(1);
   });
 });
