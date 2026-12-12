@@ -87,11 +87,18 @@ describe("予約（実施日の反映）", () => {
     const p = gas.planSchedule_(table([row]), req({ test: "12/20(日) 13:00", interview: "12/27(日) 15:00" }), { test: "12/20(日) 13:00", interview: "12/27(日) 15:00" });
     expect(p).toMatchObject({ status: "unchanged", writes: [] });
   });
-  it("変更：新しい日時で上書き。手入力だった場合は上書きしたことを知らせる", () => {
-    const row = [...taro]; row[10] = "12/26 手入力";
-    const p = gas.planSchedule_(table([row]), req({ interview: "12/28(月) 16:00" }), null);
+  it("変更：前回自動で書いた値なら新しい日時に更新する", () => {
+    const row = [...taro]; row[10] = "12/27(日) 15:00";
+    const p = gas.planSchedule_(table([row]), req({ interview: "12/28(月) 16:00" }), { test: "", interview: "12/27(日) 15:00" });
     expect(p.writes).toEqual([{ row: 3, col: 11, header: "三者面談実施日", value: "12/28(月) 16:00" }]);
-    expect(p.info[0]).toContain("手入力");
+    expect(p.items[0]).toMatchObject({ outcome: "written", row: 3, columns: ["三者面談実施日"] });
+  });
+  it("手入力の日程と予約日時が違えば上書きせず要確認（他の欄は書く）", () => {
+    const row = [...taro]; row[10] = "12/26 手入力";
+    const p = gas.planSchedule_(table([row]), req({ test: "12/20(日) 13:00", interview: "12/28(月) 16:00" }), null);
+    expect(p.writes).toEqual([{ row: 3, col: 10, header: "学力診断テスト\n実施日", value: "12/20(日) 13:00" }]);
+    expect(p.review[0]).toContain("上書きしていません");
+    expect(p.items[0]).toMatchObject({ outcome: "written_partial", reason: "manual_differs" });
   });
   it("取消：自動で書いた値のままなら消す。手で変えられていたら消さずに要確認", () => {
     const row = [...taro]; row[10] = "12/27(日) 15:00";
@@ -106,13 +113,19 @@ describe("予約（実施日の反映）", () => {
     const a = gas.planSchedule_(table([taro]), req({ name: "不明 次郎", test: "12/20(日) 13:00" }), null);
     expect(a).toMatchObject({ status: "not_found", writes: [] });
     expect(a.review[0]).toContain("12/20(日) 13:00");
-    const twin = [...taro]; twin[4] = "";
+    const twin = [...taro]; // 氏名・高校・学年がすべて同じ行が2つ
     expect(gas.planSchedule_(table([taro, twin]), req({ test: "12/20(日) 13:00" }), null)).toMatchObject({ status: "ambiguous", writes: [] });
   });
   it("書き込み先が数式なら上書きせず要確認", () => {
     const p = gas.planSchedule_(table([taro], { "3,10": "=X1" }), req({ test: "12/20(日) 13:00" }), null);
     expect(p.writes).toEqual([]);
     expect(p.review[0]).toContain("数式");
+  });
+  it("共通IDがなく、高校か学年が空欄の行とは一致させない（予約は書かず要確認）", () => {
+    const blank = [...taro]; blank[4] = "";
+    const p = gas.planSchedule_(table([blank]), req({ test: "12/20(日) 13:00" }), null);
+    expect(p.writes).toEqual([]);
+    expect(p.items[0]).toMatchObject({ outcome: "review", reason: "same_name_unresolved" });
   });
   it("ARRAYFORMULA の列には書かない", () => {
     const p = gas.planSchedule_(table([taro], { "2,11": "=ARRAYFORMULA(X)" }), req({ interview: "12/27(日) 15:00" }), null);
