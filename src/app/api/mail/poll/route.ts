@@ -4,6 +4,7 @@ import { pollMailbox, type PollSummary } from "@/lib/mail/poll";
 import { classifyFailure, recordPollFailure, recordPollSuccess } from "@/lib/mail/pollState";
 import { sendSlack } from "@/lib/notify/slack";
 import { sendLineText } from "@/lib/line/sendLineNotification";
+import { appendStudentsToSheet } from "@/lib/sheet/sheetSync";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -49,11 +50,15 @@ async function handle(request: Request) {
     if (review > 0) {
       await sendSlack(`⚠️ 読み取れない申込通知が${review}件ありました（登録されていません）。内容を確認してください。\n（Supabase の schedule_mail_ingests で status が needs_review の行）`);
     }
-    const { newApplications, ...rest } = result;
+    const { newApplications, newStudents, ...rest } = result;
     if (newApplications?.length) {
       const body = `📩 新しい申込が${newApplications.length}件ありました。\n${newApplications.map((l) => `・${l}`).join("\n")}`;
-      // Slack と LINE（募集全体共有）の両方へ。どちらも失敗しても例外は出さないので、片方の失敗がもう片方を止めない
-      await Promise.all([sendSlack(`${body}\n（募集管理画面 /staff/intake で確認できます）`), sendLineText(body)]);
+      // Slack・LINE（募集全体共有）・一般生管理シートへ。どれも例外は出さないので、1つの失敗が他を止めない
+      await Promise.all([
+        sendSlack(`${body}\n（募集管理画面 /staff/intake で確認できます）`),
+        sendLineText(body),
+        appendStudentsToSheet(newStudents ?? []),
+      ]);
     }
     return NextResponse.json({ ok: true, ...rest });
   } catch (e) {

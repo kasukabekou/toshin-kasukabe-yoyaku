@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase/adminClient";
 import { audit, dbError, parseBody } from "@/lib/manage/server";
+import { syncScheduleToSheet } from "@/lib/sheet/sheetSync";
 
 // スタッフによる予定の追加・日程変更。replaceId を指定すると旧予約を「日程変更済」にして新予約と関連づける。
 const schema = z.object({
@@ -53,5 +54,7 @@ export async function POST(request: Request) {
   );
   if (error) return dbError(error.message);
   await audit("schedule_appointments", id, "insert", d.staffId, { replaceId: d.replaceId ?? null });
+  // 日程変更・追加をシートの実施日欄に反映（テスト・三者面談のみ）
+  if (d.kind === "test" || d.kind === "interview") await syncScheduleToSheet({ studentId: d.studentId, applicationId: d.applicationId ?? null });
   return NextResponse.json({ id });
 }

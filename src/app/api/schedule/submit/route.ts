@@ -6,6 +6,7 @@ import { isGoogleCalendarConfigured } from "@/lib/google/calendarClient";
 import { isSlotStillFree, insertInterviewEvent, isTestCalendarConfigured, insertTestEvent, deleteCalendarEvent } from "@/lib/google/calendarEvents";
 import { sendApplicationConfirmationEmail, sendStaffNotificationEmail } from "@/lib/email/sendConfirmation";
 import { sendLineNotification } from "@/lib/line/sendLineNotification";
+import { syncScheduleToSheet } from "@/lib/sheet/sheetSync";
 import { claimScheduleToken, releaseScheduleToken } from "@/lib/schedule/claimToken";
 import { validateInterviewSlot, validateTestSegments } from "@/lib/booking/validateSlots";
 import { RAW_TYPE_LABELS, CALENDAR_SUBJECT_LABELS, testTypeLabelForGradeGroup } from "@/lib/booking/logic";
@@ -230,6 +231,8 @@ export async function POST(request: NextRequest) {
     testSegments,
     interviewSlot,
   });
+  // 一般生フォローシートのその人の行に、確定した予約の日時を書く（失敗しても予約・通知には影響させない）
+  await syncScheduleToSheet({ studentId: resolved.application.studentId, applicationId });
 
   return NextResponse.json({ ok: true });
 }
