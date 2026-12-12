@@ -64,6 +64,6 @@ export async function ingestMail(input: { subject: string; body: string; from?: 
   if (!duplicate) await audit("schedule_students", studentId, "insert", null, { via: "mail", rawType: d.rawType });
   const typeLabel = RAW_TYPE_LABELS[d.rawType as keyof typeof RAW_TYPE_LABELS] ?? d.rawType;
   const label = `${typeLabel}　${d.name ?? "（氏名不明）"}（${d.school ?? ""}${d.grade ?? ""}）`;
-  const student: SheetStudent = { name: d.name ?? "", grade: d.grade ?? "", school: d.school ?? "", rawTypeLabel: typeLabel, appliedAt: d.submittedAt ?? receivedAt ?? null };
+  const student: SheetStudent = { studentId, rawType: d.rawType, name: d.name ?? "", grade: d.grade ?? "", school: d.school ?? "", rawTypeLabel: typeLabel, appliedAt: d.submittedAt ?? receivedAt ?? null };
   return { status: duplicate ? "duplicate" : "registered", studentId, missing: d.missing, label, student };
 }
