@@ -4,9 +4,10 @@ import { supabaseAdmin } from "@/lib/supabase/adminClient";
 import { audit } from "@/lib/manage/server";
 import { RAW_TYPE_LABELS } from "@/lib/booking/logic";
 import { parseApplicationMail } from "./parseApplicationMail";
+import type { SheetStudent } from "@/lib/sheet/sheetSync";
 
 export type IngestOutcome =
-  | { status: "registered" | "duplicate"; studentId: string; missing: string[]; label: string }
+  | { status: "registered" | "duplicate"; studentId: string; missing: string[]; label: string; student: SheetStudent }
   | { status: "needs_review"; reason: string }
   | { status: "error"; message: string };
 
@@ -61,6 +62,8 @@ export async function ingestMail(input: { subject: string; body: string; from?: 
   // 途中で失敗して再試行した場合（duplicate）も、取込記録と生徒の紐づけは必ず揃える（何度実行しても同じ結果）
   await supabaseAdmin.from("schedule_mail_ingests").update({ student_id: studentId }).eq("id", `mail_${h}`);
   if (!duplicate) await audit("schedule_students", studentId, "insert", null, { via: "mail", rawType: d.rawType });
-  const label = `${RAW_TYPE_LABELS[d.rawType as keyof typeof RAW_TYPE_LABELS] ?? d.rawType}　${d.name ?? "（氏名不明）"}（${d.school ?? ""}${d.grade ?? ""}）`;
-  return { status: duplicate ? "duplicate" : "registered", studentId, missing: d.missing, label };
+  const typeLabel = RAW_TYPE_LABELS[d.rawType as keyof typeof RAW_TYPE_LABELS] ?? d.rawType;
+  const label = `${typeLabel}　${d.name ?? "（氏名不明）"}（${d.school ?? ""}${d.grade ?? ""}）`;
+  const student: SheetStudent = { name: d.name ?? "", grade: d.grade ?? "", school: d.school ?? "", rawTypeLabel: typeLabel, appliedAt: d.submittedAt ?? receivedAt ?? null };
+  return { status: duplicate ? "duplicate" : "registered", studentId, missing: d.missing, label, student };
 }

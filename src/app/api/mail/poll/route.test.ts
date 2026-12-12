@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   checkStale: vi.fn(),
   sendSlack: vi.fn(),
   sendLineText: vi.fn(),
+  appendStudentsToSheet: vi.fn(),
 }));
 vi.mock("@/lib/mail/poll", () => ({ pollMailbox: m.pollMailbox }));
 vi.mock("@/lib/mail/pollState", async () => {
@@ -17,6 +18,7 @@ vi.mock("@/lib/mail/pollState", async () => {
 vi.mock("@/lib/supabase/adminClient", () => ({ supabaseAdmin: {} }));
 vi.mock("@/lib/notify/slack", () => ({ sendSlack: m.sendSlack }));
 vi.mock("@/lib/line/sendLineNotification", () => ({ sendLineText: m.sendLineText }));
+vi.mock("@/lib/sheet/sheetSync", () => ({ appendStudentsToSheet: m.appendStudentsToSheet }));
 
 import { GET } from "./route";
 import { GET as watchdog } from "../watchdog/route";
@@ -72,9 +74,13 @@ describe("通常の取込", () => {
     expect(m.sendLineText).not.toHaveBeenCalled();
   });
   it("新しい申込があれば Slack と LINE の両方に通知する", async () => {
-    m.pollMailbox.mockResolvedValue(summary({ newApplications: ["資料請求 テスト太郎"] }));
+    const student = { name: "テスト太郎", grade: "高1", school: "例高校", rawTypeLabel: "資料請求", appliedAt: null };
+    m.pollMailbox.mockResolvedValue(summary({ newApplications: ["資料請求 テスト太郎"], newStudents: [student] }));
     const res = await call("", CRON);
-    expect(await res.json()).not.toHaveProperty("newApplications");
+    const json = await res.json();
+    expect(json).not.toHaveProperty("newApplications");
+    expect(json).not.toHaveProperty("newStudents");
+    expect(m.appendStudentsToSheet).toHaveBeenCalledWith([student]);
     expect(m.sendSlack).toHaveBeenCalledTimes(1);
     expect(m.sendLineText).toHaveBeenCalledTimes(1);
     expect(m.sendLineText.mock.calls[0][0]).toContain("1件");

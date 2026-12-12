@@ -2,6 +2,7 @@ import "server-only";
 import { simpleParser } from "mailparser";
 import { supabaseAdmin } from "@/lib/supabase/adminClient";
 import { ingestMail, type IngestOutcome } from "./ingest";
+import type { SheetStudent } from "@/lib/sheet/sheetSync";
 import { parseApplicationMail } from "./parseApplicationMail";
 import { Pop3Client, pop3ConfigFromEnv } from "./pop3";
 
@@ -30,6 +31,7 @@ export interface PollSummary {
   unreadable: number;
   remaining: number;
   newApplications?: string[]; // 今回新しく登録した申込の概要（Slack通知用。無ければ省略）
+  newStudents?: SheetStudent[]; // 今回新しく登録した申込の生徒（スプレッドシート用。応答には含めない）
 }
 
 export interface DryRunItem {
@@ -222,6 +224,7 @@ export async function pollMailbox(opts: PollOptions = {}): Promise<PollSummary |
     let skippedFromToshin = 0;
     let unreadable = 0;
     const newApplications: string[] = [];
+    const newStudents: SheetStudent[] = [];
     for (const m of batch) {
       let note = "skipped";
       let mail: Awaited<ReturnType<typeof parseRaw>> | null = null;
@@ -236,7 +239,10 @@ export async function pollMailbox(opts: PollOptions = {}): Promise<PollSummary |
         const r = await ingestMail(mail);
         if (r.status === "error") throw new Error(r.message); // 確認済みにせず止め、次回再試行する
         tally.set(r.status, (tally.get(r.status) ?? 0) + 1);
-        if (r.status === "registered") newApplications.push(r.label);
+        if (r.status === "registered") {
+          newApplications.push(r.label);
+          newStudents.push(r.student);
+        }
         note = "ingested";
       } else if (mail) {
         skipped++;
@@ -251,7 +257,7 @@ export async function pollMailbox(opts: PollOptions = {}): Promise<PollSummary |
       skippedFromToshin,
       unreadable,
       remaining: unseen.length - batch.length,
-      ...(newApplications.length ? { newApplications } : {}),
+      ...(newApplications.length ? { newApplications, newStudents } : {}),
     };
   } finally {
     await client.quit();

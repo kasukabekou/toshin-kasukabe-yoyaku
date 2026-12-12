@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   sendApplicationConfirmationEmail: vi.fn(),
   sendStaffNotificationEmail: vi.fn(),
   sendLineNotification: vi.fn(),
+  syncScheduleToSheet: vi.fn(),
 }));
 vi.mock("@/lib/schedule/resolveToken", () => ({ resolveScheduleToken: mocks.resolveScheduleToken }));
 vi.mock("@/lib/schedule/claimToken", () => ({
@@ -58,6 +59,7 @@ vi.mock("@/lib/email/sendConfirmation", () => ({
   sendStaffNotificationEmail: mocks.sendStaffNotificationEmail,
 }));
 vi.mock("@/lib/line/sendLineNotification", () => ({ sendLineNotification: mocks.sendLineNotification }));
+vi.mock("@/lib/sheet/sheetSync", () => ({ syncScheduleToSheet: mocks.syncScheduleToSheet }));
 
 import { POST } from "./route";
 
@@ -104,6 +106,7 @@ describe("POST /api/schedule/submit", () => {
     expect(mocks.insertTestEvent).toHaveBeenCalledTimes(1);
     expect(mocks.releaseScheduleToken).not.toHaveBeenCalled();
     expect(mocks.sendLineNotification).toHaveBeenCalledTimes(1);
+    expect(mocks.syncScheduleToSheet).toHaveBeenCalledTimes(1);
   });
 
   it("トークンを確保できなければ（並行送信）何も作らず409を返す", async () => {
